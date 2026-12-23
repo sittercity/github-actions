@@ -89954,6 +89954,21 @@ const core_1 = __nccwpck_require__(6172);
 const load_1 = __nccwpck_require__(4947);
 const url_loader_1 = __nccwpck_require__(4431);
 const pr_1 = __nccwpck_require__(4480);
+function loadEndpointSchema(endpoint) {
+    const options = { loaders: [new url_loader_1.UrlLoader()] };
+    try {
+        return (0, load_1.loadSchemaSync)(endpoint, Object.assign(Object.assign({}, options), { inputValueDeprecation: true }));
+    }
+    catch (error) {
+        // Older endpoints reject the introspection fields for deprecated inputs.
+        const unsupportedInputDeprecation = /includeDeprecated|isDeprecated.*__InputValue|deprecationReason.*__InputValue/;
+        if (!unsupportedInputDeprecation.test(error.message)) {
+            throw error;
+        }
+        core.info('Endpoint does not support deprecated input introspection. Retrying with legacy introspection.');
+        return (0, load_1.loadSchemaSync)(endpoint, options);
+    }
+}
 /**
  * Executes the main action. It includes the main business logic and is the
  * primary entry point. It is documented inline.
@@ -89968,14 +89983,20 @@ function run() {
             const schema = (0, load_1.loadSchemaSync)(schema_full_path, {
                 loaders: [new graphql_file_loader_1.GraphQLFileLoader()],
             });
-            // load from endpoint
-            const endpoint = (0, load_1.loadSchemaSync)(endpoint_path, {
-                loaders: [new url_loader_1.UrlLoader()],
-            });
+            const endpoint = loadEndpointSchema(endpoint_path);
+            const oneOf = endpoint.getDirective('oneOf');
+            const builtInOneOf = (oneOf === null || oneOf === void 0 ? void 0 : oneOf.locations.length) === 1 &&
+                oneOf.locations[0] === 'INPUT_OBJECT' &&
+                oneOf.args.length === 0 &&
+                !oneOf.isRepeatable;
             // eslint-disable-next-line @typescript-eslint/ban-ts-comment
             // @ts-ignore
             const changes = yield (0, core_1.diff)(endpoint, schema);
-            const messages = changes.filter(c => c.criticality.level !== 'NON_BREAKING').map(c => `${c.type}: ${c.path}`);
+            const messages = changes
+                .filter(c => c.criticality.level !== 'NON_BREAKING')
+                // GraphQL-Ruby omits the built-in definition from SDL when no input uses it.
+                .filter(c => !(builtInOneOf && c.type === 'DIRECTIVE_REMOVED' && c.path === '@oneOf'))
+                .map(c => `${c.type}: ${c.path}`);
             if (messages.length != 0) {
                 let warningMessage = '#### ⚠️ Warning: A breaking change has been made to the graphql schema. Please confirm that no graphql clients still rely on the item being changed.\nHere, is the summary:\n\n - ';
                 warningMessage += messages.join('\n - ');

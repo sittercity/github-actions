@@ -6,6 +6,24 @@ import { UrlLoader } from '@graphql-tools/url-loader'
 
 import { comment } from './pr'
 
+function loadEndpointSchema(endpoint: string) {
+  const options = { loaders: [new UrlLoader()] }
+  try {
+    return loadSchemaSync(endpoint, { ...options, inputValueDeprecation: true })
+  } catch (error) {
+    // Older endpoints reject the introspection fields for deprecated inputs.
+    const unsupportedInputDeprecation =
+      /includeDeprecated|isDeprecated.*__InputValue|deprecationReason.*__InputValue/
+    if (!unsupportedInputDeprecation.test((error as Error).message)) {
+      throw error
+    }
+    core.info(
+      'Endpoint does not support deprecated input introspection. Retrying with legacy introspection.',
+    )
+    return loadSchemaSync(endpoint, options)
+  }
+}
+
 /**
  * Executes the main action. It includes the main business logic and is the
  * primary entry point. It is documented inline.
@@ -22,15 +40,22 @@ async function run(): Promise<void> {
       loaders: [new GraphQLFileLoader()],
     })
 
-    // load from endpoint
-    const endpoint = loadSchemaSync(endpoint_path, {
-      loaders: [new UrlLoader()],
-    })
+    const endpoint = loadEndpointSchema(endpoint_path)
+    const oneOf = endpoint.getDirective('oneOf')
+    const builtInOneOf =
+      oneOf?.locations.length === 1 &&
+      oneOf.locations[0] === 'INPUT_OBJECT' &&
+      oneOf.args.length === 0 &&
+      !oneOf.isRepeatable
 
     // eslint-disable-next-line @typescript-eslint/ban-ts-comment
     // @ts-ignore
     const changes: Change[] = await diff(endpoint, schema)
-    const messages = changes.filter(c => c.criticality.level !== 'NON_BREAKING').map(c => `${c.type}: ${c.path}`)
+    const messages = changes
+      .filter(c => c.criticality.level !== 'NON_BREAKING')
+      // GraphQL-Ruby omits the built-in definition from SDL when no input uses it.
+      .filter(c => !(builtInOneOf && c.type === 'DIRECTIVE_REMOVED' && c.path === '@oneOf'))
+      .map(c => `${c.type}: ${c.path}`)
 
     if (messages.length != 0) {
       let warningMessage = '#### ⚠️ Warning: A breaking change has been made to the graphql schema. Please confirm that no graphql clients still rely on the item being changed.\nHere, is the summary:\n\n - '
